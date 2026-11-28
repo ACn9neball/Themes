@@ -1,7 +1,7 @@
 use crate::color_parser;
 
 pub fn main() -> String {
-    let colors = color_parser::main();
+    let colors = color_parser::read_colors();
     let css = format!(
         r#"
 @media (prefers-color-scheme: dark) {{

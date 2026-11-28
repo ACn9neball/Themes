@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     env::current_dir,
     fs::{self, File, canonicalize, write},
-    io::BufReader,
-    path::Path,
+    io::{self, BufReader},
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -71,9 +71,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let current_date: DateTime<Local> = Local::now();
             let date = current_date.format("%m/%d").to_string();
             if date == String::from("12/25") {
-                let theme = &themes[15];
-                bash_themes(&theme.directory);
-                bash("/home/n9neball/Scripts/themes.sh");
+                let theme = &themes[0];
+                apply_wallpaper_theme(&theme.directory).unwrap();
+                apply_theme().unwrap();
                 for i in 0..themes.len() {
                     if i != 15 {
                         themes[i].current = false;
@@ -82,9 +82,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else if date == String::from("1/1") {
-                let theme = &themes[16];
-                bash_themes(&theme.directory);
-                bash("/home/n9neball/Scripts/themes.sh");
+                let theme = &themes[1];
+                apply_wallpaper_theme(&theme.directory).unwrap();
+                apply_theme().unwrap();
                 for i in 0..themes.len() {
                     if i != 16 {
                         themes[i].current = false;
@@ -93,10 +93,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else {
-                let random = random_fn(themes.len(), exclusion);
+                let mut random = random_fn(themes.len(), exclusion);
+                while random == 1 || random == 0 {
+                    random = random_fn(themes.len(), exclusion);
+                }
                 let theme = &themes[random];
-                bash_themes(&theme.directory);
-                bash("/home/n9neball/Scripts/themes.sh");
+                apply_wallpaper_theme(&theme.directory).unwrap();
+                apply_theme().unwrap();
                 for i in 0..themes.len() {
                     if i != random {
                         themes[i].current = false;
@@ -113,8 +116,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for theme in themes.iter_mut() {
                 if theme.title == name.to_lowercase() {
                     theme.current = true;
-                    bash_themes(&theme.directory);
-                    bash("/home/n9neball/Scripts/themes.sh");
+                    apply_wallpaper_theme(&theme.directory).unwrap();
+                    apply_theme().unwrap();
                     found = true;
                     update = true;
                 } else {
@@ -143,7 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Commands::Add(arg) => {
-            let title = arg.title.clone().to_lowercase();
+            let title = arg.title.to_lowercase();
             let expand_path = shellexpand::tilde(&arg.path).to_string();
             let directory = match canonicalize(&expand_path) {
                 Ok(p) => p.to_string_lossy().into_owned(),
@@ -177,31 +180,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn bash(theme: &str) {
-    let mut set = Command::new("bash");
-    set.arg("-c");
-    set.arg(theme);
-    set.status().expect("Unable to run script");
+fn run_cmd(program: &str, args: &[&str]) -> io::Result<()> {
+    let status = Command::new(program).args(args).status()?;
+    if !status.success() {
+        eprintln!("{program} exited with status: {status}");
+    }
+    Ok(())
 }
 
-fn bash_themes(theme: &str) {
-    let status = Command::new("bash")
-        .arg("-c")
-        .arg(
-            r#"
-            WALLPAPER="$1"
-            swww img -t wipe --transition-angle 90 --transition-duration 5 "$WALLPAPER"
-            wallust run "$WALLPAPER"
-            wal -i "$WALLPAPER" -n
-        "#,
-        )
-        .arg("bash")
-        .arg(theme)
-        .status();
+fn apply_wallpaper_theme(theme: &str) -> io::Result<()> {
+    // 1. Set wallpaper with swww
+    run_cmd(
+        "swww",
+        &[
+            "img",
+            "-t",
+            "wipe",
+            "--transition-angle",
+            "90",
+            "--transition-duration",
+            "5",
+            theme,
+        ],
+    )?;
 
-    if let Err(e) = status {
-        eprintln!("Failed to execute process: {}", e);
-    }
+    // 2. Generate colors with wallust (or swap this out for your wallust crate function)
+    run_cmd("wallust", &["run", theme])?;
+
+    // 3. Generate pywal cache without setting wallpaper (-n)
+    run_cmd("wal", &["-i", theme, "-n"])?;
+
+    Ok(())
 }
 
 fn random_fn(tthemes: usize, theme: &[usize]) -> usize {
@@ -215,7 +224,7 @@ fn random_fn(tthemes: usize, theme: &[usize]) -> usize {
 
 fn update_files() {
     update_browser();
-    bash_updates();
+    update_zen_theme().unwrap();
 }
 
 fn update_browser() {
@@ -228,22 +237,61 @@ fn update_browser() {
     write(config_path, contents).unwrap();
 }
 
-fn bash_updates() {
-    let status = Command::new("bash")
-        .arg("-c")
-        .arg(
-            r#"
-            BROWSER_NEW="/home/n9neball/.config/theme/userChrome.css"
-            BROWSER_OLD="/opt/zen-browser-bin/chrome/userChrome.css"
-            LOCATION="/opt/zen-browser-bin/chrome/"
-            cat "$BROWSER_NEW" > "$BROWSER_OLD"
-            rm -rf /home/n9neball/.cache/zen/*/startupCache/
-        "#,
-        )
-        .arg("bash")
-        .status();
+fn update_zen_theme() -> io::Result<()> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/n9neball".to_string());
+    let home_path = PathBuf::from(home);
 
-    if let Err(e) = status {
-        eprintln!("Failed to execute process: {}", e);
+    let browser_new = home_path.join(".config/theme/userChrome.css");
+    let browser_old = PathBuf::from("/opt/zen-browser-bin/chrome/userChrome.css");
+
+    // Overwrite userChrome.css (note: /opt usually requires root or custom folder permissions)
+    fs::copy(&browser_new, &browser_old)?;
+
+    // Equivalent to: rm -rf ~/.cache/zen/*/startupCache/
+    let zen_cache = home_path.join(".cache/zen");
+    if zen_cache.exists() {
+        for entry in fs::read_dir(zen_cache)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                let startup_cache = entry.path().join("startupCache");
+                if startup_cache.exists() {
+                    fs::remove_dir_all(startup_cache)?;
+                }
+            }
+        }
     }
+
+    Ok(())
+}
+
+fn apply_theme() -> std::io::Result<()> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/n9neball".to_string());
+    let config = PathBuf::from(home).join(".config");
+
+    let copies = [
+        ("theme/theme.css", "waybar/theme.css"),
+        ("theme/colors.conf", "kitty/colors.conf"),
+        ("theme/hypr-colors.conf", "hypr/colors.conf"),
+        ("theme/colors-rofi.rasi", "rofi/colors-rofi.rasi"),
+        (
+            "theme/colors-rofi.rasi",
+            "rofi/wifi/themes/colors-rofi.rasi",
+        ),
+    ];
+
+    for (src, dst) in copies {
+        let src_path = config.join(src);
+        let dst_path = config.join(dst);
+
+        if let Some(parent) = dst_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        fs::copy(&src_path, &dst_path)?;
+    }
+
+    // Reload waybar without invoking bash
+    let _ = Command::new("pkill").args(["-SIGUSR2", "waybar"]).status();
+
+    Ok(())
 }
